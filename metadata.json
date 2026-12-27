@@ -1,0 +1,6 @@
+{
+  "name": "CineScript AI 2.0",
+  "description": "Desktop-first AI video production studio for animated storytelling, scene editing, production queueing, and YouTube publishing workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
