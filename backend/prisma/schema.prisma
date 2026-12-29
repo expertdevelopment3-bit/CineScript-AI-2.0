@@ -1,0 +1,799 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ProjectFormat {
+  SHORT_9_16
+  FEATURE_16_9
+}
+
+enum ProjectStatus {
+  DRAFT
+  IN_PRODUCTION
+  AWAITING_APPROVAL
+  APPROVED
+  SCHEDULED
+  PUBLISHED
+  FAILED
+}
+
+enum RenderKind {
+  NONE
+  ANIMATIC
+  AI_MOTION
+  RIG_ANIMATION
+}
+
+enum ApprovalStatus {
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  INVALIDATED
+  REJECTED
+}
+
+enum ApprovalGateType {
+  STORY
+  VISUAL
+  VIDEO
+  CHARACTER
+  PROJECT
+}
+
+enum SpeciesType {
+  HUMAN
+  BIRD
+  ANIMAL
+  FANTASY
+  ROBOT
+  MYTHICAL
+  OTHER
+}
+
+enum StorageProviderType {
+  LOCAL_PRIVATE
+  SHOPIFY_FILES
+}
+
+enum MediaAssetType {
+  IMAGE
+  AUDIO
+  MOTION_CLIP
+  SUBTITLE
+  FINAL_VIDEO
+  CHARACTER_REFERENCE
+}
+
+enum MediaProcessingStatus {
+  QUEUED
+  PROCESSING
+  READY
+  FAILED
+}
+
+enum JobCategory {
+  STORY_ANALYSIS
+  STORY_OUTLINE
+  SCRIPT_GENERATION
+  CHARACTER_REFERENCE
+  IMAGE_GENERATION
+  VOICE_GENERATION
+  MOTION_GENERATION
+  VIDEO_RENDER
+  QUALITY_CHECK
+  MEDIA_UPLOAD
+  YOUTUBE_UPLOAD
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  WAITING_PROVIDER
+  WAITING_APPROVAL
+  PAUSED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum ProviderCategory {
+  STORY
+  IMAGE
+  SPEECH
+  MOTION
+  STORAGE
+  SUBTITLE
+  RENDER
+  PUBLISHING
+}
+
+enum ProviderHealthState {
+  NOT_CONFIGURED
+  AVAILABLE
+  DEGRADED
+  RATE_LIMITED
+  UNAVAILABLE
+  DISABLED
+}
+
+enum PublishStatus {
+  SCHEDULED
+  HOLD
+  PUBLISHING
+  PUBLISHED
+  BLOCKED_UNAPPROVED
+  FAILED
+  CANCELLED
+}
+
+enum YouTubeConnectionStatus {
+  CONNECTED
+  TOKEN_EXPIRING
+  DISCONNECTED
+}
+
+enum VideoVisibility {
+  PUBLIC
+  UNLISTED
+  PRIVATE
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         String    @default("OWNER")
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  sessions     Session[]
+  auditLogs    AuditLog[]
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  tokenHash String   @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Project {
+  id              String        @id @default(uuid()) @db.Uuid
+  title           String
+  format          ProjectFormat @default(SHORT_9_16)
+  outputLanguage  String        @default("English")
+  artStyle        String        @default("Painterly Cinematic Animation")
+  narrativeMode   String        @default("multi_character_dialogue")
+  durationSeconds Int           @default(90)
+  status          ProjectStatus @default(DRAFT)
+  renderKind      RenderKind    @default(NONE)
+  revision        Int           @default(1)
+  channelId       String?       @db.Uuid
+  thumbnailAssetId String?      @db.Uuid
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  channel          YouTubeChannel?   @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  stories          Story[]
+  scenes           Scene[]
+  mediaAssets      MediaAsset[]
+  jobs             GenerationJob[]
+  renders          Render[]
+  approvals        Approval[]
+  publishSchedules PublishSchedule[]
+
+  @@index([status])
+  @@index([channelId])
+}
+
+model Story {
+  id                     String   @id @default(uuid()) @db.Uuid
+  projectId              String   @db.Uuid
+  title                  String
+  genre                  String   @default("Drama")
+  sourceLanguage         String   @default("auto")
+  outputLanguage         String   @default("English")
+  rawContent             String
+  creativeInstructions   String   @default("")
+  visualStyle            String   @default("")
+  productionInstructions String   @default("")
+  targetAudience         String   @default("General")
+  targetDurationSec      Int      @default(90)
+  videoFraming           String   @default("9:16")
+  synopsis               String   @default("")
+  revision               Int      @default(1)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  project          Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  revisions        StoryRevision[]
+  bible            StoryBible?
+  chapters         Chapter[]
+  characters       Character[]
+  locations        Location[]
+  jobs             GenerationJob[]
+  publishSchedules PublishSchedule[]
+
+  @@index([projectId])
+}
+
+model StoryRevision {
+  id            String   @id @default(uuid()) @db.Uuid
+  storyId       String   @db.Uuid
+  revision      Int
+  snapshotJson  Json
+  changeSummary String   @default("")
+  createdAt     DateTime @default(now())
+
+  story Story @relation(fields: [storyId], references: [id], onDelete: Cascade)
+
+  @@unique([storyId, revision])
+}
+
+model StoryBible {
+  id                   String   @id @default(uuid()) @db.Uuid
+  storyId              String   @unique @db.Uuid
+  title                String
+  synopsis             String
+  genre                String
+  theme                String   @default("")
+  targetAudience       String   @default("General")
+  worldRulesJson       Json     @default("[]")
+  relationshipsJson    Json     @default("[]")
+  characterDevJson     Json     @default("[]")
+  continuityNotes      String   @default("")
+  chapterOutlinesJson  Json     @default("[]")
+  sceneObjectivesJson  Json     @default("[]")
+  revision             Int      @default(1)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  story Story @relation(fields: [storyId], references: [id], onDelete: Cascade)
+}
+
+model Chapter {
+  id                String   @id @default(uuid()) @db.Uuid
+  storyId           String   @db.Uuid
+  number            Int
+  title             String
+  summary           String   @default("")
+  scriptBody        String   @default("")
+  isRtl             Boolean  @default(false)
+  sceneTarget       Int      @default(5)
+  continuityNotes   String   @default("")
+  needsReview       Boolean  @default(false)
+  revision          Int      @default(1)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  story            Story             @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  scenes           Scene[]
+  jobs             GenerationJob[]
+  renders          Render[]
+  publishSchedules PublishSchedule[]
+
+  @@unique([storyId, number])
+  @@index([storyId])
+}
+
+model Character {
+  id                String      @id @default(uuid()) @db.Uuid
+  storyId           String?     @db.Uuid
+  name              String
+  species           SpeciesType @default(HUMAN)
+  ageGroup          String      @default("Adult")
+  appearance        String
+  personality       String      @default("")
+  colorPalette      String      @default("")
+  facialFeatures    String      @default("")
+  expressionsJson   Json        @default("[]")
+  posesJson         Json        @default("[]")
+  animationCapsJson Json        @default("[]")
+  language          String      @default("English")
+  pronunciationJson Json        @default("{}")
+  consistencyLocked Boolean     @default(false)
+  seedTag           String      @default("")
+  notes             String      @default("")
+  voiceProfileId    String?     @db.Uuid
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  story        Story?               @relation(fields: [storyId], references: [id], onDelete: SetNull)
+  voiceProfile VoiceProfile?        @relation(fields: [voiceProfileId], references: [id], onDelete: SetNull)
+  references   CharacterReference[]
+  costumes     CharacterCostume[]
+  dialogueLines DialogueLine[]
+
+  @@index([storyId])
+}
+
+model CharacterReference {
+  id           String   @id @default(uuid()) @db.Uuid
+  characterId  String   @db.Uuid
+  mediaAssetId String?  @db.Uuid
+  label        String   @default("Primary Reference")
+  promptUsed   String   @default("")
+  isApproved   Boolean  @default(false)
+  revision     Int      @default(1)
+  createdAt    DateTime @default(now())
+
+  character  Character   @relation(fields: [characterId], references: [id], onDelete: Cascade)
+  mediaAsset MediaAsset? @relation(fields: [mediaAssetId], references: [id], onDelete: SetNull)
+
+  @@index([characterId])
+}
+
+model CharacterCostume {
+  id          String   @id @default(uuid()) @db.Uuid
+  characterId String   @db.Uuid
+  name        String
+  description String
+  palette     String   @default("")
+  createdAt   DateTime @default(now())
+
+  character Character @relation(fields: [characterId], references: [id], onDelete: Cascade)
+
+  @@index([characterId])
+}
+
+model VoiceProfile {
+  id           String   @id @default(uuid()) @db.Uuid
+  provider     String
+  voiceId      String
+  displayName  String
+  language     String
+  gender       String   @default("neutral")
+  ageGroup     String   @default("adult")
+  style        String   @default("narration")
+  settingsJson Json     @default("{}")
+  sampleAssetId String? @db.Uuid
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  characters Character[]
+
+  @@unique([provider, voiceId])
+}
+
+model Location {
+  id          String   @id @default(uuid()) @db.Uuid
+  storyId     String   @db.Uuid
+  name        String
+  description String
+  lighting    String   @default("")
+  palette     String   @default("")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  story  Story   @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  scenes Scene[]
+
+  @@index([storyId])
+}
+
+model Scene {
+  id                 String   @id @default(uuid()) @db.Uuid
+  projectId          String   @db.Uuid
+  chapterId          String?  @db.Uuid
+  locationId         String?  @db.Uuid
+  index              Int
+  title              String
+  objective          String   @default("")
+  durationSeconds    Float    @default(10)
+  backgroundPrompt   String   @default("")
+  imagePrompt        String   @default("")
+  motionPrompt       String   @default("")
+  cameraMovement     String   @default("slow_push_in")
+  expression         String   @default("")
+  gesture            String   @default("")
+  soundEffectsJson   Json     @default("[]")
+  narration          String   @default("")
+  narrationIsRtl     Boolean  @default(false)
+  subtitleText       String   @default("")
+  subtitleIsRtl      Boolean  @default(false)
+  visibleCharIdsJson Json     @default("[]")
+  imageStatus        String   @default("pending")
+  motionStatus       String   @default("animatic_only")
+  primaryImageId     String?  @db.Uuid
+  primaryMotionId    String?  @db.Uuid
+  revision           Int      @default(1)
+  lastError          String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  project       Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  chapter       Chapter?       @relation(fields: [chapterId], references: [id], onDelete: Cascade)
+  location      Location?      @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  shots         Shot[]
+  dialogueLines DialogueLine[]
+  jobs          GenerationJob[]
+
+  @@index([projectId, index])
+  @@index([chapterId, index])
+}
+
+model Shot {
+  id                 String   @id @default(uuid()) @db.Uuid
+  sceneId            String   @db.Uuid
+  index              Int
+  shotType           String   @default("establishing")
+  visibleCharIdsJson Json     @default("[]")
+  environment        String   @default("")
+  actions            String   @default("")
+  facialExpressions  String   @default("")
+  cameraFraming      String   @default("medium")
+  cameraMovement     String   @default("static")
+  visualPrompt       String   @default("")
+  motionPrompt       String   @default("")
+  foregroundDetails  String   @default("")
+  backgroundDetails  String   @default("")
+  propsJson          Json     @default("[]")
+  lighting           String   @default("")
+  durationSeconds    Float    @default(5)
+  ambientSound       String   @default("")
+  soundEffectsJson   Json     @default("[]")
+  imageAssetId       String?  @db.Uuid
+  motionAssetId      String?  @db.Uuid
+  revision           Int      @default(1)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  scene         Scene          @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  dialogueLines DialogueLine[]
+  jobs          GenerationJob[]
+
+  @@unique([sceneId, index])
+}
+
+model DialogueLine {
+  id               String   @id @default(uuid()) @db.Uuid
+  sceneId          String   @db.Uuid
+  shotId           String?  @db.Uuid
+  speakerId        String?  @db.Uuid
+  index            Int      @default(1)
+  displayText      String
+  ttsText          String
+  emotion          String   @default("neutral")
+  language         String   @default("en")
+  isRtl            Boolean  @default(false)
+  startTimeSec     Float    @default(0)
+  endTimeSec       Float    @default(0)
+  pauseDurationSec Float    @default(0.35)
+  audioDurationSec Float    @default(0)
+  audioAssetId     String?  @db.Uuid
+  audioReady       Boolean  @default(false)
+  status           String   @default("pending")
+  revision         Int      @default(1)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  scene      Scene       @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  shot       Shot?       @relation(fields: [shotId], references: [id], onDelete: SetNull)
+  speaker    Character?  @relation(fields: [speakerId], references: [id], onDelete: SetNull)
+  audioAsset MediaAsset? @relation(fields: [audioAssetId], references: [id], onDelete: SetNull)
+
+  @@index([sceneId, index])
+}
+
+model MediaAsset {
+  id               String                @id @default(uuid()) @db.Uuid
+  projectId        String                @db.Uuid
+  storyId          String?               @db.Uuid
+  chapterId        String?               @db.Uuid
+  sceneId          String?               @db.Uuid
+  shotId           String?               @db.Uuid
+  filename         String
+  type             MediaAssetType
+  storageProvider  StorageProviderType   @default(LOCAL_PRIVATE)
+  storagePath      String
+  publicUrl        String?
+  shopifyFileId    String?
+  mimeType         String
+  fileSizeBytes    Int
+  sha256           String
+  inputHash        String?
+  dimensions       String?
+  durationSeconds  Float?
+  processingStatus MediaProcessingStatus @default(READY)
+  metadataJson     Json                  @default("{}")
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  project             Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  characterReferences CharacterReference[]
+  dialogueLines       DialogueLine[]
+  renders             Render[]
+  dependenciesAsChild AssetDependency[]    @relation("ChildAsset")
+  dependenciesAsParent AssetDependency[]   @relation("ParentAsset")
+
+  @@index([projectId, type])
+  @@index([sha256])
+  @@index([inputHash])
+}
+
+model AssetDependency {
+  id            String   @id @default(uuid()) @db.Uuid
+  parentAssetId String   @db.Uuid
+  childAssetId  String   @db.Uuid
+  relationType  String
+  createdAt     DateTime @default(now())
+
+  parentAsset MediaAsset @relation("ParentAsset", fields: [parentAssetId], references: [id], onDelete: Cascade)
+  childAsset  MediaAsset @relation("ChildAsset", fields: [childAssetId], references: [id], onDelete: Cascade)
+
+  @@unique([parentAssetId, childAssetId, relationType])
+}
+
+model GenerationJob {
+  id               String      @id @default(uuid()) @db.Uuid
+  pgBossJobId      String?
+  idempotencyKey   String      @unique
+  category         JobCategory
+  status           JobStatus   @default(QUEUED)
+  projectId        String?     @db.Uuid
+  storyId          String?     @db.Uuid
+  chapterId        String?     @db.Uuid
+  sceneId          String?     @db.Uuid
+  shotId           String?     @db.Uuid
+  sourceRevision   Int         @default(1)
+  currentStage     String
+  completedUnits   Int         @default(0)
+  totalUnits       Int         @default(0)
+  progressPercent  Int         @default(0)
+  attemptCount     Int         @default(0)
+  maxAttempts      Int         @default(3)
+  provider         String?
+  model            String?
+  inputTokens      Int         @default(0)
+  outputTokens     Int         @default(0)
+  payloadJson      Json        @default("{}")
+  checkpointJson   Json        @default("{}")
+  lastErrorCode    String?
+  lastErrorMessage String?
+  retryable        Boolean     @default(true)
+  heartbeatAt      DateTime?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  project  Project?     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  story    Story?       @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  chapter  Chapter?     @relation(fields: [chapterId], references: [id], onDelete: Cascade)
+  scene    Scene?       @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  shot     Shot?        @relation(fields: [shotId], references: [id], onDelete: Cascade)
+  attempts JobAttempt[]
+  events   JobEvent[]
+
+  @@index([status])
+  @@index([projectId])
+  @@index([category])
+}
+
+model JobAttempt {
+  id            String    @id @default(uuid()) @db.Uuid
+  jobId         String    @db.Uuid
+  attemptNumber Int
+  status        JobStatus
+  provider      String?
+  model         String?
+  errorCode     String?
+  errorMessage  String?
+  startedAt     DateTime  @default(now())
+  finishedAt    DateTime?
+
+  job GenerationJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+}
+
+model JobEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  jobId     String   @db.Uuid
+  level     String   @default("INFO")
+  stage     String
+  message   String
+  dataJson  Json     @default("{}")
+  createdAt DateTime @default(now())
+
+  job GenerationJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, createdAt])
+}
+
+model Render {
+  id             String     @id @default(uuid()) @db.Uuid
+  projectId      String     @db.Uuid
+  chapterId      String?    @db.Uuid
+  mediaAssetId   String?    @db.Uuid
+  renderMode     RenderKind
+  sourceRevision Int
+  renderRevision Int        @default(1)
+  resolution     String
+  fps            Int
+  codec          String     @default("h264")
+  audioCodec     String     @default("aac")
+  durationSec    Float      @default(0)
+  frameCount     Int        @default(0)
+  fileSizeBytes  Int        @default(0)
+  sha256         String     @default("")
+  qaStatus       String     @default("PENDING")
+  qaReportJson   Json       @default("{}")
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  project          Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  chapter          Chapter?          @relation(fields: [chapterId], references: [id], onDelete: SetNull)
+  mediaAsset       MediaAsset?       @relation(fields: [mediaAssetId], references: [id], onDelete: SetNull)
+  approvals        Approval[]
+  publishSchedules PublishSchedule[]
+  youtubeUploads   YouTubeUpload[]
+
+  @@index([projectId, sourceRevision])
+}
+
+model Approval {
+  id                 String           @id @default(uuid()) @db.Uuid
+  projectId          String?          @db.Uuid
+  entityType         ApprovalGateType
+  entityId           String
+  revision           Int
+  renderId           String?          @db.Uuid
+  videoSha256        String?
+  status             ApprovalStatus   @default(PENDING_REVIEW)
+  approvedBy         String?
+  approvedAt         DateTime?
+  notes              String?
+  invalidationReason String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  project Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  render  Render?  @relation(fields: [renderId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId, revision])
+  @@index([projectId])
+}
+
+model ProviderConfiguration {
+  id                   String              @id @default(uuid()) @db.Uuid
+  providerKey          String              @unique
+  displayName          String
+  category             ProviderCategory
+  modelId              String              @default("")
+  enabled              Boolean             @default(false)
+  isPaid               Boolean             @default(false)
+  capabilitiesJson     Json                @default("[]")
+  timeoutMs            Int                 @default(60000)
+  concurrencyLimit     Int                 @default(2)
+  retryPolicyJson      Json                @default("{}")
+  healthState          ProviderHealthState @default(NOT_CONFIGURED)
+  lastHealthMessage    String?
+  lastCheckedAt        DateTime?
+  encryptedSecretsJson String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+}
+
+model UsageLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  providerKey  String
+  modelId      String
+  operation    String
+  jobId        String?  @db.Uuid
+  inputTokens  Int      @default(0)
+  outputTokens Int      @default(0)
+  units        Float    @default(0)
+  estimatedUsd Float    @default(0)
+  createdAt    DateTime @default(now())
+
+  @@index([providerKey, createdAt])
+}
+
+model YouTubeChannel {
+  id                      String                  @id @default(uuid()) @db.Uuid
+  externalChannelId       String?                 @unique
+  handle                  String
+  title                   String
+  thumbnailUrl            String?
+  subscribers             Int                     @default(0)
+  connectionStatus        YouTubeConnectionStatus @default(DISCONNECTED)
+  defaultLanguage         String                  @default("en")
+  defaultVisibility       VideoVisibility         @default(PRIVATE)
+  defaultCategory         String                  @default("Film & Animation")
+  defaultTagsJson         Json                    @default("[]")
+  autoDisclosureAiContent Boolean                 @default(true)
+  encryptedTokensJson     String?
+  tokenExpiresAt          DateTime?
+  lastSyncedAt            DateTime?
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
+
+  projects         Project[]
+  publishSchedules PublishSchedule[]
+  uploads          YouTubeUpload[]
+}
+
+model PublishSchedule {
+  id             String          @id @default(uuid()) @db.Uuid
+  projectId      String          @db.Uuid
+  storyId        String?         @db.Uuid
+  chapterId      String?         @db.Uuid
+  renderId       String?         @db.Uuid
+  channelId      String          @db.Uuid
+  scheduledAtUtc DateTime
+  timezone       String          @default("Asia/Karachi")
+  visibility     VideoVisibility @default(PRIVATE)
+  status         PublishStatus   @default(SCHEDULED)
+  holdReason     String?
+  title          String
+  description    String          @default("")
+  tagsJson       Json            @default("[]")
+  madeForKids    Boolean         @default(false)
+  aiDisclosure   Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  project Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  story   Story?         @relation(fields: [storyId], references: [id], onDelete: SetNull)
+  chapter Chapter?       @relation(fields: [chapterId], references: [id], onDelete: SetNull)
+  render  Render?        @relation(fields: [renderId], references: [id], onDelete: SetNull)
+  channel YouTubeChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  uploads YouTubeUpload[]
+
+  @@index([scheduledAtUtc, status])
+  @@index([channelId, scheduledAtUtc])
+}
+
+model YouTubeUpload {
+  id             String   @id @default(uuid()) @db.Uuid
+  scheduleId     String?  @db.Uuid
+  channelId      String   @db.Uuid
+  renderId       String   @db.Uuid
+  idempotencyKey String   @unique
+  youtubeVideoId String?
+  status         String   @default("PENDING")
+  videoSha256    String
+  errorMessage   String?
+  uploadedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  schedule PublishSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+  channel  YouTubeChannel   @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  render   Render           @relation(fields: [renderId], references: [id], onDelete: Cascade)
+
+  @@index([channelId, status])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @db.Uuid
+  actor      String
+  action     String
+  targetType String
+  targetId   String
+  kind       String   @default("system")
+  metaJson   Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([targetType, targetId])
+}

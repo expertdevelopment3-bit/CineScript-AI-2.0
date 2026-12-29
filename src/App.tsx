@@ -1,5 +1,7 @@
+import { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Toaster } from 'sonner';
+import { Toaster, toast } from 'sonner';
+import { AuthGate } from './components/auth/AuthGate';
 import { StudioShell } from './components/layout/StudioShell';
 import { CharacterStudioPage } from './pages/CharacterStudioPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -24,6 +26,26 @@ const queryClient = new QueryClient({
 
 function StudioRouter() {
   const activeRoute = useEditorStore((s) => s.activeRoute);
+  const setRoute = useEditorStore((s) => s.setRoute);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const routeParam = params.get('route');
+    const ytStatus = params.get('youtube');
+    if (routeParam === 'channels') {
+      setRoute('channels');
+    }
+    if (ytStatus === 'connected') {
+      toast.success('YouTube channel connected successfully.');
+      queryClient.invalidateQueries({ queryKey: ['youtube-channels'] });
+    } else if (ytStatus === 'error') {
+      const reason = params.get('reason') || 'YouTube authorization failed.';
+      toast.error(reason);
+    }
+    if (routeParam || ytStatus) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [setRoute]);
 
   switch (activeRoute) {
     case 'dashboard':
@@ -54,9 +76,11 @@ function StudioRouter() {
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <StudioShell>
-        <StudioRouter />
-      </StudioShell>
+      <AuthGate>
+        <StudioShell>
+          <StudioRouter />
+        </StudioShell>
+      </AuthGate>
       <Toaster
         theme="dark"
         position="bottom-right"

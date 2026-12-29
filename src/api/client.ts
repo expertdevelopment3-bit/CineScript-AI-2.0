@@ -1,267 +1,301 @@
 /**
  * Centralized API Client for CineScript AI 2.0
- *
- * Production Backend Contract:
- *   Separate NestJS + PostgreSQL + Prisma service (initially exposed over ngrok HTTPS).
- *   In this Vite preview runtime, read `import.meta.env.VITE_API_BASE_URL`.
- *   When exporting to Next.js App Router, map this to `process.env.NEXT_PUBLIC_API_BASE_URL`.
- *
- * Security Rules:
- *   - No Gemini, Shopify, or YouTube API secrets in browser code.
- *   - All AI generation and publishing requests go through NestJS server routes.
- *   - Replace the mock adapter methods below with real `fetch` calls when the backend is live.
+ * Connects strictly to the NestJS + PostgreSQL + Prisma backend.
+ * Zero mock data or fallback fixtures.
  */
 
-import {
-  DEMO_ACTIVITY,
-  DEMO_CAMPAIGNS,
-  DEMO_CHANNELS,
-  DEMO_CHARACTERS,
-  DEMO_JOBS,
-  DEMO_MEDIA_ASSETS,
-  DEMO_PROJECTS,
-  DEMO_PROVIDER_HEALTH,
-  DEMO_PUBLICATIONS,
-  DEMO_SCENES,
-} from '../data/demo-fixtures';
-import type {
-  ActivityEvent,
-  ApiResponse,
-  ApproveRevisionRequest,
-  CharacterProfile,
-  CreateQuickShortRequest,
-  MediaAsset,
-  ProductionJob,
-  ProjectSummary,
-  ProviderHealth,
-  RegenerateTargetRequest,
-  SceneItem,
-  ScheduledPublication,
-  SchedulePublishRequest,
-  StoryCampaign,
-  YouTubeChannel,
-} from '../types/studio';
+export const DEFAULT_API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000/api/v1';
 
-export interface ApiClientConfig {
-  baseUrl: string;
-  useMockAdapter: boolean;
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  retryable: boolean;
+  jobId?: string;
+  stage?: string;
+
+  constructor(params: {
+    status: number;
+    code: string;
+    message: string;
+    retryable?: boolean;
+    jobId?: string;
+    stage?: string;
+  }) {
+    super(params.message);
+    this.status = params.status;
+    this.code = params.code;
+    this.retryable = params.retryable ?? false;
+    this.jobId = params.jobId;
+    this.stage = params.stage;
+  }
 }
 
-const DEFAULT_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || 'https://demo-disabled.invalid';
-
-function wrapResponse<T>(data: T, adapter: 'mock_demo' | 'nestjs_api'): ApiResponse<T> {
-  return {
-    data,
-    meta: {
-      adapter,
-      timestamp: new Date().toISOString(),
-      requestId: `req_${Math.random().toString(36).slice(2, 10)}`,
-    },
-  };
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem('cs_auth_token');
+  } catch {
+    return null;
+  }
 }
 
-async function requestNestApi<T>(
-  config: ApiClientConfig,
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem('cs_auth_token', token);
+    else localStorage.removeItem('cs_auth_token');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function apiFetch<T>(
+  baseUrl: string,
   path: string,
   init?: RequestInit
-): Promise<ApiResponse<T>> {
-  const url = `${config.baseUrl.replace(/\/$/, '')}${path}`;
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      'ngrok-skip-browser-warning': 'true',
-      ...(init?.headers ?? {}),
-    },
-  });
+): Promise<T> {
+  const cleanBase = baseUrl.replace(/\/$/, '');
+  const url = `${cleanBase}${path}`;
+  const token = getStoredToken();
 
-  if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new Error(`NestJS API error (${response.status}): ${body || response.statusText}`);
-  }
-
-  const json = (await response.json()) as T;
-  return wrapResponse(json, 'nestjs_api');
-}
-
-export const API_ENDPOINTS = {
-  dashboard: '/dashboard/summary',
-  projects: '/projects',
-  quickShorts: '/shorts',
-  campaigns: '/stories/campaigns',
-  characters: '/characters',
-  scenes: '/scenes',
-  regenerate: '/production/regenerate',
-  media: '/media/assets',
-  jobs: '/production/jobs',
-  calendar: '/publishing/schedule',
-  channels: '/channels/youtube',
-  approvals: '/approvals',
-  diagnostics: '/system/diagnostics',
-} as const;
-
-export function createStudioApi(overrides?: Partial<ApiClientConfig>) {
-  const config: ApiClientConfig = {
-    baseUrl: overrides?.baseUrl || DEFAULT_BASE_URL,
-    useMockAdapter: overrides?.useMockAdapter ?? true,
+  const headers: Record<string, string> = {
+    'ngrok-skip-browser-warning': 'true',
+    ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...((init?.headers as Record<string, string>) ?? {}),
   };
 
-  const delay = (ms = 180) => new Promise((resolve) => setTimeout(resolve, ms));
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      headers,
+    });
+  } catch (err) {
+    throw new ApiError({
+      status: 0,
+      code: 'BACKEND_DISCONNECTED',
+      message: err instanceof Error ? err.message : 'Backend disconnected',
+      retryable: true,
+    });
+  }
 
+  if (!response.ok) {
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = (await response.json()) as Record<string, unknown>;
+    } catch {
+      // ignore non-json error
+    }
+    throw new ApiError({
+      status: response.status,
+      code: typeof parsed.code === 'string' ? parsed.code : `HTTP_${response.status}`,
+      message:
+        typeof parsed.message === 'string'
+          ? parsed.message
+          : response.statusText || `HTTP ${response.status}`,
+      retryable: typeof parsed.retryable === 'boolean' ? parsed.retryable : response.status >= 500,
+      jobId: typeof parsed.jobId === 'string' ? parsed.jobId : undefined,
+      stage: typeof parsed.stage === 'string' ? parsed.stage : undefined,
+    });
+  }
+
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+export function createStudioApi(baseUrl = DEFAULT_API_BASE_URL) {
   return {
-    config,
+    baseUrl,
 
-    async getDashboardSnapshot(): Promise<
-      ApiResponse<{
-        projects: ProjectSummary[];
-        jobs: ProductionJob[];
-        publications: ScheduledPublication[];
-        activity: ActivityEvent[];
-        providers: ProviderHealth[];
-      }>
-    > {
-      if (!config.useMockAdapter) {
-        return requestNestApi(config, API_ENDPOINTS.dashboard);
-      }
-      await delay(140);
-      return wrapResponse(
-        {
-          projects: DEMO_PROJECTS,
-          jobs: DEMO_JOBS,
-          publications: DEMO_PUBLICATIONS,
-          activity: DEMO_ACTIVITY,
-          providers: DEMO_PROVIDER_HEALTH,
-        },
-        'mock_demo'
-      );
-    },
+    // Auth
+    login: (email: string, password: string) =>
+      apiFetch<{ token: string; expiresAt: string; user: { id: string; email: string; name: string; role: string } }>(
+        baseUrl,
+        '/auth/login',
+        { method: 'POST', body: JSON.stringify({ email, password }) }
+      ),
 
-    async getProjects(): Promise<ApiResponse<ProjectSummary[]>> {
-      if (!config.useMockAdapter) return requestNestApi(config, API_ENDPOINTS.projects);
-      await delay(100);
-      return wrapResponse(DEMO_PROJECTS, 'mock_demo');
-    },
+    logout: () => apiFetch<{ loggedOut: boolean }>(baseUrl, '/auth/logout', { method: 'POST' }),
 
-    async getCampaigns(): Promise<ApiResponse<StoryCampaign[]>> {
-      if (!config.useMockAdapter) return requestNestApi(config, API_ENDPOINTS.campaigns);
-      await delay(100);
-      return wrapResponse(DEMO_CAMPAIGNS, 'mock_demo');
-    },
+    me: () =>
+      apiFetch<{ user: { id: string; email: string; name: string; role: string } }>(
+        baseUrl,
+        '/auth/me'
+      ),
 
-    async getCharacters(): Promise<ApiResponse<CharacterProfile[]>> {
-      if (!config.useMockAdapter) return requestNestApi(config, API_ENDPOINTS.characters);
-      await delay(100);
-      return wrapResponse(DEMO_CHARACTERS, 'mock_demo');
-    },
+    // Health
+    getHealth: () => apiFetch<{ status: string; timestamp: string }>(baseUrl, '/health'),
+    getReadiness: () =>
+      apiFetch<{
+        status: string;
+        timestamp: string;
+        checks: Record<string, { ok?: boolean; available?: boolean; version?: string; error?: string }>;
+      }>(baseUrl, '/health/readiness'),
 
-    async getScenes(): Promise<ApiResponse<SceneItem[]>> {
-      if (!config.useMockAdapter) return requestNestApi(config, API_ENDPOINTS.scenes);
-      await delay(100);
-      return wrapResponse(DEMO_SCENES, 'mock_demo');
-    },
-
-    async getMediaAssets(): Promise<ApiResponse<MediaAsset[]>> {
-      if (!config.useMockAdapter) return requestNestApi(config, API_ENDPOINTS.media);
-      await delay(100);
-      return wrapResponse(DEMO_MEDIA_ASSETS, 'mock_demo');
-    },
-
-    async getProductionJobs(): Promise<ApiResponse<ProductionJob[]>> {
-      if (!config.useMockAdapter) return requestNestApi(config, API_ENDPOINTS.jobs);
-      await delay(100);
-      return wrapResponse(DEMO_JOBS, 'mock_demo');
-    },
-
-    async getPublications(): Promise<ApiResponse<ScheduledPublication[]>> {
-      if (!config.useMockAdapter) return requestNestApi(config, API_ENDPOINTS.calendar);
-      await delay(100);
-      return wrapResponse(DEMO_PUBLICATIONS, 'mock_demo');
-    },
-
-    async getChannels(): Promise<ApiResponse<YouTubeChannel[]>> {
-      if (!config.useMockAdapter) return requestNestApi(config, API_ENDPOINTS.channels);
-      await delay(100);
-      return wrapResponse(DEMO_CHANNELS, 'mock_demo');
-    },
-
-    // Mutating backend contract methods
-    async createQuickShort(payload: CreateQuickShortRequest): Promise<ApiResponse<{ jobId: string }>> {
-      if (!config.useMockAdapter) {
-        return requestNestApi(config, API_ENDPOINTS.quickShorts, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-      }
-      await delay(280);
-      return wrapResponse({ jobId: `job_short_${Date.now().toString().slice(-4)}` }, 'mock_demo');
-    },
-
-    async requestSelectiveRegeneration(
-      payload: RegenerateTargetRequest
-    ): Promise<ApiResponse<{ queuedJobId: string; invalidatedRevision: boolean }>> {
-      if (!config.useMockAdapter) {
-        return requestNestApi(config, API_ENDPOINTS.regenerate, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-      }
-      await delay(220);
-      return wrapResponse(
-        {
-          queuedJobId: `job_regen_${Date.now().toString().slice(-4)}`,
-          invalidatedRevision: true,
-        },
-        'mock_demo'
-      );
-    },
-
-    async approveRevision(
-      payload: ApproveRevisionRequest
-    ): Promise<ApiResponse<{ approved: boolean; revision: number }>> {
-      if (!config.useMockAdapter) {
-        return requestNestApi(config, API_ENDPOINTS.approvals, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-      }
-      await delay(180);
-      return wrapResponse({ approved: true, revision: payload.expectedRevision }, 'mock_demo');
-    },
-
-    async schedulePublication(
-      payload: SchedulePublishRequest
-    ): Promise<ApiResponse<{ publicationId: string; status: string }>> {
-      if (!config.useMockAdapter) {
-        return requestNestApi(config, API_ENDPOINTS.calendar, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-      }
-      await delay(200);
-      return wrapResponse(
-        { publicationId: `pub_${Date.now().toString().slice(-4)}`, status: 'scheduled' },
-        'mock_demo'
-      );
-    },
-
-    async testBackendConnection(): Promise<{ reachable: boolean; message: string }> {
-      if (config.useMockAdapter) {
-        await delay(200);
-        return {
-          reachable: false,
-          message: 'Mock API adapter is active. Disable demo mode and set a live ngrok NestJS URL to probe the backend.',
+    // Dashboard
+    getDashboardOverview: () =>
+      apiFetch<{
+        counters: {
+          totalProjects: number;
+          activeProjects: number;
+          generationJobs: number;
+          failedJobs: number;
+          motionRendersReady: number;
+          scheduledUploads: number;
         };
-      }
-      try {
-        await requestNestApi(config, API_ENDPOINTS.diagnostics);
-        return { reachable: true, message: `Connected to NestJS backend at ${config.baseUrl}` };
-      } catch (err) {
-        return {
-          reachable: false,
-          message: err instanceof Error ? err.message : 'Unable to reach NestJS endpoint.',
-        };
-      }
-    },
+        projects: any[];
+        jobs: any[];
+        publications: any[];
+        activity: any[];
+        providers: any[];
+      }>(baseUrl, '/dashboard/overview'),
+
+    // Projects
+    getProjects: () => apiFetch<any[]>(baseUrl, '/projects'),
+    createProject: (payload: any) =>
+      apiFetch<any>(baseUrl, '/projects', { method: 'POST', body: JSON.stringify(payload) }),
+    getProject: (id: string) => apiFetch<any>(baseUrl, `/projects/${id}`),
+
+    // Stories & Quick Shorts
+    getStories: () => apiFetch<any[]>(baseUrl, '/stories'),
+    createStory: (payload: any) =>
+      apiFetch<any>(baseUrl, '/stories', { method: 'POST', body: JSON.stringify(payload) }),
+    analyzeStory: (id: string) =>
+      apiFetch<{ jobId: string; status: string; stage: string; progress: number }>(
+        baseUrl,
+        `/stories/${id}/analyze`,
+        { method: 'POST' }
+      ),
+    approveStory: (id: string, notes?: string) =>
+      apiFetch<any>(baseUrl, `/stories/${id}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ notes }),
+      }),
+
+    getHardwareAudit: () => apiFetch<any>(baseUrl, '/providers/hardware-audit'),
+    createQuickShort: (payload: any) =>
+      apiFetch<{ projectId: string; storyId: string; jobId: string; status: string; stage: string; progress: number }>(
+        baseUrl,
+        '/shorts',
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    getQuickShort: (projectId: string) => apiFetch<any>(baseUrl, `/shorts/${projectId}`),
+    renderQuickShort: (projectId: string, renderMode: 'ANIMATIC' | 'AI_MOTION' = 'ANIMATIC') =>
+      apiFetch<{ jobId: string; status: string; stage: string; progress: number }>(
+        baseUrl,
+        `/shorts/${projectId}/render`,
+        { method: 'POST', body: JSON.stringify({ renderMode }) }
+      ),
+    regenerateQuickShort: (
+      projectId: string,
+      renderMode: 'ANIMATIC' | 'AI_MOTION' | 'RIG_ANIMATION' = 'RIG_ANIMATION'
+    ) =>
+      apiFetch<{ jobId: string; status: string; stage: string; progress: number }>(
+        baseUrl,
+        `/shorts/${projectId}/regenerate`,
+        { method: 'POST', body: JSON.stringify({ renderMode }) }
+      ),
+    approveRender: (renderId: string, notes?: string) =>
+      apiFetch<any>(baseUrl, `/renders/${renderId}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ notes }),
+      }),
+
+    // Chapters
+    createChapter: (storyId: string, payload: { title: string; summary?: string; sceneTarget?: number }) =>
+      apiFetch<any>(baseUrl, `/stories/${storyId}/chapters`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    updateChapter: (id: string, payload: any) =>
+      apiFetch<any>(baseUrl, `/chapters/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    generateChapter: (id: string) =>
+      apiFetch<any>(baseUrl, `/chapters/${id}/generate`, { method: 'POST' }),
+    renderChapter: (id: string) =>
+      apiFetch<any>(baseUrl, `/chapters/${id}/render`, { method: 'POST' }),
+
+    // Characters
+    getCharacters: (storyId?: string) =>
+      apiFetch<any[]>(baseUrl, storyId ? `/characters?storyId=${encodeURIComponent(storyId)}` : '/characters'),
+    createCharacter: (payload: any) =>
+      apiFetch<any>(baseUrl, '/characters', { method: 'POST', body: JSON.stringify(payload) }),
+    updateCharacter: (id: string, payload: any) =>
+      apiFetch<any>(baseUrl, `/characters/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    generateCharacterReference: (id: string) =>
+      apiFetch<any>(baseUrl, `/characters/${id}/generate-reference`, { method: 'POST' }),
+    previewCharacterVoice: (id: string, payload?: { text?: string; language?: string }) =>
+      apiFetch<{ characterId: string; voice: string; language: string; durationSeconds: number; mimeType: string; audioBase64: string }>(
+        baseUrl,
+        `/characters/${id}/preview-voice`,
+        { method: 'POST', body: JSON.stringify(payload ?? {}) }
+      ),
+    approveCharacter: (id: string, notes?: string) =>
+      apiFetch<any>(baseUrl, `/characters/${id}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ notes }),
+      }),
+
+    // Scenes & Dialogue
+    getScenes: (projectId?: string) =>
+      apiFetch<any[]>(baseUrl, projectId ? `/scenes?projectId=${encodeURIComponent(projectId)}` : '/scenes'),
+    updateScene: (id: string, payload: any) =>
+      apiFetch<any>(baseUrl, `/scenes/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    regenerateSceneImage: (id: string) =>
+      apiFetch<any>(baseUrl, `/scenes/${id}/regenerate-image`, { method: 'POST' }),
+    regenerateSceneMotion: (id: string) =>
+      apiFetch<any>(baseUrl, `/scenes/${id}/regenerate-motion`, { method: 'POST' }),
+    updateDialogue: (id: string, payload: any) =>
+      apiFetch<any>(baseUrl, `/dialogue/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    regenerateDialogueAudio: (id: string) =>
+      apiFetch<any>(baseUrl, `/dialogue/${id}/regenerate-audio`, { method: 'POST' }),
+
+    // Jobs
+    getJobs: () => apiFetch<any[]>(baseUrl, '/jobs'),
+    getJob: (id: string) => apiFetch<any>(baseUrl, `/jobs/${id}`),
+    getJobEvents: (id: string) => apiFetch<any[]>(baseUrl, `/jobs/${id}/events`),
+    retryJob: (id: string) => apiFetch<any>(baseUrl, `/jobs/${id}/retry`, { method: 'POST' }),
+    cancelJob: (id: string) => apiFetch<any>(baseUrl, `/jobs/${id}/cancel`, { method: 'POST' }),
+    resumeJob: (id: string) => apiFetch<any>(baseUrl, `/jobs/${id}/resume`, { method: 'POST' }),
+
+    // Media
+    getMediaAssets: (projectId?: string) =>
+      apiFetch<any[]>(baseUrl, projectId ? `/media?projectId=${encodeURIComponent(projectId)}` : '/media'),
+    uploadMedia: (formData: FormData) =>
+      apiFetch<any>(baseUrl, '/media/upload', { method: 'POST', body: formData }),
+    publishMediaToShopify: (id: string) =>
+      apiFetch<any>(baseUrl, `/media/${id}/shopify`, { method: 'POST' }),
+
+    // Providers
+    getProviders: () => apiFetch<any[]>(baseUrl, '/providers'),
+    getProvidersHealth: () => apiFetch<any[]>(baseUrl, '/providers/health'),
+    updateProvider: (id: string, payload: any) =>
+      apiFetch<any>(baseUrl, `/providers/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    testProvider: (id: string) =>
+      apiFetch<any>(baseUrl, `/providers/${id}/test`, { method: 'POST' }),
+
+    // Approvals
+    approveRevision: (payload: {
+      entityType: 'STORY' | 'VISUAL' | 'VIDEO' | 'CHARACTER' | 'PROJECT';
+      entityId: string;
+      expectedRevision: number;
+      projectId?: string;
+      renderId?: string;
+      videoSha256?: string;
+      notes?: string;
+    }) => apiFetch<any>(baseUrl, '/approvals', { method: 'POST', body: JSON.stringify(payload) }),
+
+    // YouTube & Publishing
+    getYouTubeChannels: () => apiFetch<any[]>(baseUrl, '/youtube/channels'),
+    getYouTubeConnectUrl: () => apiFetch<{ url: string }>(baseUrl, '/youtube/connect'),
+    disconnectYouTubeChannel: (id: string) =>
+      apiFetch<any>(baseUrl, `/youtube/channels/${id}/disconnect`, { method: 'POST' }),
+    updateYouTubeChannelDefaults: (id: string, payload: any) =>
+      apiFetch<any>(baseUrl, `/youtube/channels/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    getPublishingSchedule: () => apiFetch<any[]>(baseUrl, '/publishing/schedule'),
+    previewMonthlyPlan: (payload: any) =>
+      apiFetch<any>(baseUrl, '/publishing/preview', { method: 'POST', body: JSON.stringify(payload) }),
+    publishOrSchedule: (payload: any) =>
+      apiFetch<any>(baseUrl, '/publishing/publish', { method: 'POST', body: JSON.stringify(payload) }),
   };
 }

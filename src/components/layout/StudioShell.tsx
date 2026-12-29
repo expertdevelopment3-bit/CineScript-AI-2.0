@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   BookOpen,
   CalendarDays,
@@ -5,6 +6,7 @@ import {
   FolderOpen,
   LayoutDashboard,
   ListChecks,
+  LogOut,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -14,6 +16,7 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
+import { createStudioApi } from '../../api/client';
 import { cn } from '../../lib/utils';
 import { useEditorStore } from '../../store/editor-store';
 import type { AppRoute } from '../../types/studio';
@@ -90,11 +93,20 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
     toggleSidebar,
     mobileNavOpen,
     setMobileNavOpen,
-    settings,
-    jobs,
+    apiBaseUrl,
+    defaultTimezone,
+    currentUser,
+    setAuth,
   } = useEditorStore();
 
-  const failedJobCount = jobs.filter((j) => j.status === 'failed').length;
+  const { data: jobs = [] } = useQuery({
+    queryKey: ['jobs-badge', apiBaseUrl],
+    queryFn: () => createStudioApi(apiBaseUrl).getJobs(),
+    enabled: Boolean(currentUser),
+    refetchInterval: 30_000,
+  });
+
+  const failedJobCount = jobs.filter((j: any) => j.status === 'failed').length;
   const pageInfo = ROUTE_TITLES[activeRoute];
   const groups: NavItem['group'][] = ['Workspace', 'Studio', 'Operations'];
 
@@ -207,12 +219,23 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
           </button>
         ) : (
           <div className="space-y-1 text-[11px] text-[#78808e]">
-            <div className="font-medium text-[#b3b8c2]">
-              {settings.useMockAdapter ? 'Demo Adapter Active' : 'NestJS API Mode'}
-            </div>
+            <div className="font-medium text-[#b3b8c2]">NestJS API Connected</div>
             <div className="truncate font-mono text-[10px]">
-              TZ: {settings.defaultTimezone}
+              TZ: {defaultTimezone}
             </div>
+            {currentUser && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await createStudioApi(apiBaseUrl).logout().catch(() => undefined);
+                  setAuth(null, null);
+                }}
+                className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-[#a0a6b0] hover:text-white cursor-pointer"
+              >
+                <LogOut className="h-3 w-3" />
+                Sign out ({currentUser.email})
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -275,7 +298,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
 
           <div className="flex items-center gap-3 shrink-0">
             <span className="hidden md:inline text-xs text-[#9aa1ad] whitespace-nowrap">
-              {settings.useMockAdapter ? 'Demo Data · Mock Adapter' : 'Live NestJS API'}
+              Live NestJS API
             </span>
             {activeRoute !== 'quick-shorts' && (
               <Button
@@ -297,11 +320,6 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
               </h1>
               <p className="mt-1 text-sm text-[#8f96a3]">{pageInfo.subtitle}</p>
             </div>
-            {settings.useMockAdapter && (
-              <div className="text-xs text-[#fbbf24] whitespace-nowrap">
-                Demo fixture mode · Publishing locked
-              </div>
-            )}
           </div>
           {children}
         </main>

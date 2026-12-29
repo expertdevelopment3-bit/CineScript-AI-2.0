@@ -1,45 +1,32 @@
-import { useState } from 'react';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle,
-  CalendarPlus,
   CheckCircle2,
-  Lock,
-  Pause,
+  ChevronDown,
+  ChevronUp,
+  Film,
   Play,
   RefreshCw,
-  ShieldAlert,
-  Upload,
+  RotateCcw,
+  Sparkles,
+  Square,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { createStudioApi } from '../api/client';
+import { AuthenticatedVideoPlayer } from '../components/ui/authenticated-video';
 import { Button } from '../components/ui/button';
-import { Input, Label, NativeSelect, Panel, Textarea } from '../components/ui/controls';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '../components/ui/dialog';
-import { SafeMediaFrame, StatusText } from '../components/ui/media-frame';
-import { IMG_SHORT_CLOCKMAKER } from '../data/demo-fixtures';
-import { containsRtlScript, evaluatePublishEligibility, isValidStatusLabel } from '../lib/workflow-rules';
+import { Label, NativeSelect, Panel, Textarea } from '../components/ui/controls';
+import { StatusText } from '../components/ui/media-frame';
+import { formatElapsed } from '../lib/utils';
+import { containsRtlScript } from '../lib/workflow-rules';
 import { useEditorStore } from '../store/editor-store';
 
-const quickShortSchema = z.object({
-  topic: z.string().min(6, 'Enter a topic or story premise (at least 6 characters).'),
-  outputLanguage: z.string().min(2),
-  durationSeconds: z.enum(['60', '90', '120']),
-  artStyle: z.string().min(2),
-  narrativeMode: z.enum(['narration', 'multi_character_dialogue']),
-  channelId: z.string().min(1),
-});
-
-type QuickShortFormValues = z.infer<typeof quickShortSchema>;
-
 const ART_STYLES = [
+  'Anime 2D',
+  'Cinematic 3D',
+  'Cartoon',
+  'Fantasy',
+  'Illustrated Storytelling',
   'Painterly Cinematic Animation',
   '2D-3D Hybrid Folklore',
   'Muted Ink Documentary',
@@ -47,560 +34,604 @@ const ART_STYLES = [
   'Classic Hand-Drawn Storybook',
 ];
 
+const PIPELINE_STAGE_ORDER = [
+  'PROJECT_VALIDATION',
+  'STORY_GENERATION',
+  'SCRIPT_GENERATION',
+  'CHARACTER_GENERATION',
+  'STORYBOARD_GENERATION',
+  'SCENE_IMAGE_GENERATION',
+  'VOICEOVER_GENERATION',
+  'MOTION_ASSET_GENERATION',
+  'SUBTITLE_GENERATION',
+  'AUDIO_COMPOSITION',
+  'VIDEO_RENDER',
+  'VIDEO_VALIDATION',
+  'COMPLETED',
+];
+
 export function QuickShortsPage() {
   const {
-    quickShortDraft,
-    updateQuickShortDraft,
-    approveQuickShort,
-    upgradeQuickShortToMotion,
-    queueQuickShortJob,
-    channels,
-    characters,
-    jobs,
-    schedulePublication,
-    settings,
+    apiBaseUrl,
+    activeQuickShortProjectId,
+    activeQuickShortJobId,
+    setActiveQuickShort,
+    setSelectedProjectId,
     setRoute,
   } = useEditorStore();
 
-  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
-  const [failedSceneFixed, setFailedSceneFixed] = useState(false);
-  const [scheduleOpen, setScheduleOpen] = useState(false);
-  const [publishOpen, setPublishOpen] = useState(false);
-  const [scheduleDate, setScheduleDate] = useState('2026-12-31T15:00');
-  const [visibility, setVisibility] = useState<'private' | 'unlisted' | 'public'>('private');
+  const queryClient = useQueryClient();
+  const api = createStudioApi(apiBaseUrl);
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<QuickShortFormValues>({
-    resolver: zodResolver(quickShortSchema),
-    defaultValues: {
-      topic: quickShortDraft.topic,
-      outputLanguage: quickShortDraft.outputLanguage,
-      durationSeconds: String(quickShortDraft.durationSeconds) as '60' | '90' | '120',
-      artStyle: quickShortDraft.artStyle,
-      narrativeMode: quickShortDraft.narrativeMode,
-      channelId: quickShortDraft.channelId,
+  const [topic, setTopic] = useState('');
+  const [outputLanguage, setOutputLanguage] = useState('Urdu');
+  const [durationSeconds, setDurationSeconds] = useState<'60' | '90' | '120'>('60');
+  const [artStyle, setArtStyle] = useState(ART_STYLES[0]);
+  const [narrativeMode, setNarrativeMode] = useState<'narration' | 'multi_character_dialogue'>(
+    'multi_character_dialogue'
+  );
+  const [channelId, setChannelId] = useState('');
+  const [scriptText, setScriptText] = useState('');
+  const [renderMode, setRenderMode] = useState<'ANIMATIC' | 'AI_MOTION' | 'RIG_ANIMATION'>('ANIMATIC');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const { data: hardwareAudit } = useQuery({
+    queryKey: ['hardware-audit', apiBaseUrl],
+    queryFn: () => api.getHardwareAudit(),
+  });
+
+  useEffect(() => {
+    if (hardwareAudit?.recommendedMode) {
+      setRenderMode(hardwareAudit.recommendedMode);
+    }
+  }, [hardwareAudit?.recommendedMode]);
+
+  const { data: channels = [] } = useQuery({
+    queryKey: ['youtube-channels', apiBaseUrl],
+    queryFn: () => api.getYouTubeChannels(),
+  });
+
+  const { data: shortProject } = useQuery({
+    queryKey: ['quick-short', activeQuickShortProjectId, apiBaseUrl],
+    queryFn: () => api.getQuickShort(activeQuickShortProjectId),
+    enabled: Boolean(activeQuickShortProjectId),
+    refetchInterval: (query) => {
+      const jobs = query.state.data?.jobs ?? [];
+      const active = jobs.some((j: any) => j.status === 'QUEUED' || j.status === 'RUNNING');
+      return active ? 2500 : false;
     },
   });
 
-  const activeJob = jobs.find((j) => j.projectId === 'proj_clockmaker_short');
-  const completedScenes = failedSceneFixed ? 5 : 4;
-  const totalScenes = 5;
-
-  const publishCheck = evaluatePublishEligibility({
-    approval: quickShortDraft.approval,
-    renderKind: quickShortDraft.renderKind,
-    isDemoData: settings.useMockAdapter,
-    completedScenes,
-    totalScenes,
-    allowDemoPreviewSchedule: false,
+  const { data: activeJob } = useQuery({
+    queryKey: ['job', activeQuickShortJobId, apiBaseUrl],
+    queryFn: () => api.getJob(activeQuickShortJobId),
+    enabled: Boolean(activeQuickShortJobId),
+    refetchInterval: (query) => {
+      const st = query.state.data?.status;
+      return st === 'QUEUED' || st === 'RUNNING' ? 2000 : false;
+    },
   });
 
-  const scheduleCheck = evaluatePublishEligibility({
-    approval: quickShortDraft.approval,
-    renderKind: quickShortDraft.renderKind,
-    isDemoData: settings.useMockAdapter,
-    completedScenes,
-    totalScenes,
-    allowDemoPreviewSchedule: true,
+  const { data: jobEvents = [] } = useQuery({
+    queryKey: ['job-events', activeQuickShortJobId, activeJob?.status, activeJob?.currentStage, apiBaseUrl],
+    queryFn: () => api.getJobEvents(activeQuickShortJobId),
+    enabled: Boolean(activeQuickShortJobId),
   });
 
-  const topicIsRtl = containsRtlScript(quickShortDraft.topic);
-  const scriptIsRtl = containsRtlScript(quickShortDraft.scriptText);
-  const selectedChannel = channels.find((c) => c.id === quickShortDraft.channelId);
+  useEffect(() => {
+    if (activeJob?.status === 'COMPLETED' && activeQuickShortProjectId) {
+      queryClient.invalidateQueries({ queryKey: ['quick-short', activeQuickShortProjectId] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
+    }
+  }, [activeJob?.status, activeQuickShortProjectId, queryClient]);
 
-  const onGenerateSubmit = (values: QuickShortFormValues) => {
-    const duration = Number(values.durationSeconds) as 60 | 90 | 120;
-    updateQuickShortDraft({
-      topic: values.topic,
-      outputLanguage: values.outputLanguage,
-      durationSeconds: duration,
-      artStyle: values.artStyle,
-      narrativeMode: values.narrativeMode,
-      channelId: values.channelId,
-      renderKind: 'animatic_preview',
-    });
-    queueQuickShortJob(values.topic);
-    toast.success('Demo generation job queued in Production Queue (mock adapter).');
-  };
+  const createMutation = useMutation({
+    mutationFn: () =>
+      api.createQuickShort({
+        topic: topic.trim(),
+        outputLanguage,
+        durationSeconds: Number(durationSeconds) as 60 | 90 | 120,
+        artStyle,
+        narrativeMode,
+        channelId: channelId || undefined,
+        scriptText: scriptText.trim() || undefined,
+        renderMode,
+      }),
+    onSuccess: (res: any) => {
+      setActiveQuickShort(res.projectId, res.jobId);
+      setSelectedProjectId(res.projectId);
+      toast.success(
+        res.deduplicated
+          ? `Attached to active pipeline job (${res.jobId})`
+          : `Automated video pipeline started (Job ${res.jobId})`
+      );
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to start Create Video pipeline');
+    },
+  });
 
-  const handleRegenerateFailedScene = () => {
-    setFailedSceneFixed(true);
-    toast.success('Scene 3 regenerated (demo state updated to 5/5 scenes ready).');
-  };
+  const renderMutation = useMutation({
+    mutationFn: (renderMode: 'ANIMATIC' | 'AI_MOTION') =>
+      api.renderQuickShort(activeQuickShortProjectId, renderMode),
+    onSuccess: (res) => {
+      setActiveQuickShort(activeQuickShortProjectId, res.jobId);
+      toast.success(`Render queued (Job ${res.jobId})`);
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['quick-short', activeQuickShortProjectId] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to queue render');
+    },
+  });
 
-  const handleScheduleConfirm = () => {
-    if (!scheduleCheck.eligible) return;
-    schedulePublication({
-      id: `pub_${Date.now().toString().slice(-4)}`,
-      projectId: 'proj_clockmaker_short',
-      projectName: quickShortDraft.topic.slice(0, 48) || 'Quick Short',
-      channelId: quickShortDraft.channelId,
-      channelName: selectedChannel?.title ?? 'YouTube Channel',
-      scheduledAt: new Date(scheduleDate).toISOString(),
-      status: 'scheduled',
-      approvalStatus: quickShortDraft.approval.status,
-      renderKind: quickShortDraft.renderKind,
-      visibility,
-      thumbnailUrl: IMG_SHORT_CLOCKMAKER,
-      isDemoData: settings.useMockAdapter,
-    });
-    setScheduleOpen(false);
-    toast.success('Added to Publishing Calendar (labeled demo schedule).');
-  };
+  const regenerateMutation = useMutation({
+    mutationFn: () => api.regenerateQuickShort(activeQuickShortProjectId, 'RIG_ANIMATION'),
+    onSuccess: (res) => {
+      setActiveQuickShort(activeQuickShortProjectId, res.jobId);
+      toast.success(`Regenerating video pipeline (Job ${res.jobId})`);
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['quick-short', activeQuickShortProjectId] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to start regeneration pipeline');
+    },
+  });
+
+  const retryMutation = useMutation({
+    mutationFn: () => api.retryJob(activeQuickShortJobId),
+    onSuccess: () => {
+      toast.success('Retrying failed pipeline stage.');
+      queryClient.invalidateQueries({ queryKey: ['job', activeQuickShortJobId] });
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Retry failed'),
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: () => api.cancelJob(activeQuickShortJobId),
+    onSuccess: () => {
+      toast.info('Pipeline cancelled.');
+      queryClient.invalidateQueries({ queryKey: ['job', activeQuickShortJobId] });
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    },
+  });
+
+  const approveRenderMutation = useMutation({
+    mutationFn: (renderId: string) => api.approveRender(renderId, 'Approved from Quick Shorts'),
+    onSuccess: () => {
+      toast.success('Video render approved for publishing.');
+      queryClient.invalidateQueries({ queryKey: ['quick-short', activeQuickShortProjectId] });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Approval failed'),
+  });
+
+  const topicIsRtl = containsRtlScript(topic);
+  const latestRender = shortProject?.renders?.[0];
+  const isPipelineRunning =
+    activeJob?.status === 'QUEUED' || activeJob?.status === 'RUNNING';
+
+  const completedStages: string[] = Array.isArray(activeJob?.checkpointJson?.completedStages)
+    ? activeJob.checkpointJson.completedStages
+    : [];
+
+  const elapsedSeconds = activeJob?.startedAt
+    ? Math.max(
+        0,
+        Math.floor(
+          ((activeJob.completedAt ? new Date(activeJob.completedAt).getTime() : Date.now()) -
+            new Date(activeJob.startedAt).getTime()) /
+            1000
+        )
+      )
+    : 0;
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-      {/* Left column: Input form, script editor, character selection */}
-      <div className="xl:col-span-7 space-y-6">
-        <Panel className="p-5">
-          <form onSubmit={handleSubmit(onGenerateSubmit)} className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[#f1f2f4]">Short Brief</h2>
-              <span className="font-mono text-xs text-[#78808e] tabular-nums">
-                Rev {quickShortDraft.revision} · {isValidStatusLabel(quickShortDraft.approval.status)}
-              </span>
-            </div>
-
-            <div>
-              <Label htmlFor="qs-topic">Topic or story (any language)</Label>
-              <Textarea
-                id="qs-topic"
-                dir={topicIsRtl ? 'rtl' : 'ltr'}
-                className={topicIsRtl ? 'font-urdu text-[15px]' : ''}
-                {...register('topic', {
-                  onChange: (e) => updateQuickShortDraft({ topic: e.target.value }),
-                })}
-                placeholder="Write a story premise in Urdu, English, Arabic, Hindi, or any language..."
-              />
-              {errors.topic && (
-                <p className="mt-1 text-xs text-[#fb7185]">{errors.topic.message}</p>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="qs-lang">Output language</Label>
-                <NativeSelect id="qs-lang" {...register('outputLanguage')}>
-                  <option value="Urdu (with English subtitles)">Urdu + EN Subtitles</option>
-                  <option value="English">English</option>
-                  <option value="Urdu">Urdu only</option>
-                  <option value="Hindi">Hindi</option>
-                  <option value="Arabic">Arabic</option>
-                </NativeSelect>
-              </div>
-              <div>
-                <Label htmlFor="qs-mode">Narrative mode</Label>
-                <NativeSelect id="qs-mode" {...register('narrativeMode')}>
-                  <option value="multi_character_dialogue">Multi-character dialogue</option>
-                  <option value="narration">Single narrator</option>
-                </NativeSelect>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <Label htmlFor="qs-duration">Duration</Label>
-                <NativeSelect id="qs-duration" {...register('durationSeconds')}>
-                  <option value="60">60s (4 scenes)</option>
-                  <option value="90">90s (5 scenes)</option>
-                  <option value="120">120s (6 scenes)</option>
-                </NativeSelect>
-              </div>
-              <div>
-                <Label htmlFor="qs-style">Art style</Label>
-                <NativeSelect id="qs-style" {...register('artStyle')}>
-                  {ART_STYLES.map((style) => (
-                    <option key={style} value={style}>
-                      {style}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </div>
-              <div>
-                <Label htmlFor="qs-channel">Target channel</Label>
-                <NativeSelect id="qs-channel" {...register('channelId')}>
-                  {channels.map((ch) => (
-                    <option key={ch.id} value={ch.id}>
-                      {ch.title}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#22262d]">
-              <span className="text-xs text-[#78808e]">
-                Calls NestJS <code className="font-mono text-[#a0a6b0]">POST /shorts</code> in production
-              </span>
-              <Button type="submit">Generate Script & Queue (Demo)</Button>
-            </div>
-          </form>
-        </Panel>
-
-        {/* Editable script preview */}
-        <Panel className="p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-[#f1f2f4]">Editable Script Preview</h2>
-              <p className="text-xs text-[#8f96a3]">
-                Editing invalidates any prior revision approval automatically.
-              </p>
-            </div>
-            <span className="text-xs text-[#78808e]">
-              {scriptIsRtl ? 'Mixed RTL detected' : 'LTR'}
-            </span>
-          </div>
-          <Textarea
-            aria-label="Editable short script"
-            rows={10}
-            dir="auto"
-            value={quickShortDraft.scriptText}
-            onChange={(e) => updateQuickShortDraft({ scriptText: e.target.value })}
-            className="font-urdu text-[14px] leading-7"
-          />
-          {quickShortDraft.approval.status === 'invalidated' && (
-            <div className="flex items-start gap-2 rounded-md border border-[#591c27] bg-[#241014] p-3 text-xs text-[#fda4af]">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{quickShortDraft.approval.invalidationReason}</span>
-            </div>
-          )}
-        </Panel>
-
-        {/* Character previews */}
-        <Panel className="p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-[#f1f2f4]">Cast Preview</h2>
-            <Button variant="ghost" size="sm" onClick={() => setRoute('characters')}>
-              Manage Characters
-            </Button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {characters.slice(0, 4).map((char) => {
-              const selected = quickShortDraft.selectedCharacterIds.includes(char.id);
-              return (
-                <button
-                  key={char.id}
-                  type="button"
-                  onClick={() => {
-                    const next = selected
-                      ? quickShortDraft.selectedCharacterIds.filter((id) => id !== char.id)
-                      : [...quickShortDraft.selectedCharacterIds, char.id];
-                    updateQuickShortDraft({ selectedCharacterIds: next });
-                  }}
-                  className={`flex items-center gap-3 rounded-md border p-2.5 text-left transition-colors cursor-pointer ${
-                    selected
-                      ? 'border-[#7c2233] bg-[#221115]'
-                      : 'border-[#262a31] bg-[#0f1114] hover:border-[#343a44]'
-                  }`}
-                >
-                  <SafeMediaFrame
-                    src={char.referenceImages[0]}
-                    alt={char.name}
-                    aspectClass="w-12 h-12 shrink-0 rounded"
-                    fallbackLabel={char.name.slice(0, 2)}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-[#f1f2f4] truncate">{char.name}</div>
-                    <div className="text-[11px] text-[#8f96a3] truncate">
-                      {char.species} · {char.consistencyLocked ? 'Seed locked' : 'Unlocked'}
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-medium text-[#a0a6b0]">
-                    {selected ? 'In cast' : 'Add'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </Panel>
-      </div>
-
-      {/* Right column: 9:16 Vertical Player, Progress, Approval & Publishing Gate */}
-      <div className="xl:col-span-5 space-y-6">
+      <div className="xl:col-span-6 space-y-6">
         <Panel className="p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-[#f1f2f4]">9:16 Output Preview</h2>
-              <p className="text-xs text-[#8f96a3]">
-                {quickShortDraft.renderKind === 'motion_render'
-                  ? 'Motion-based animation render (ready for review)'
-                  : 'Animatic preview only — not publishable'}
-              </p>
-            </div>
-            <StatusText
-              label={
-                quickShortDraft.renderKind === 'motion_render'
-                  ? 'Motion Render'
-                  : 'Animatic Preview'
-              }
-              tone={quickShortDraft.renderKind === 'motion_render' ? 'nominal' : 'warning'}
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-[#f1f2f4]">Create Video</h2>
+            {shortProject && (
+              <span className="font-mono text-xs text-[#78808e]">
+                Rev {shortProject.revision} · {shortProject.status}
+              </span>
+            )}
+          </div>
+
+          <div>
+            <Label htmlFor="qs-topic">Story prompt or topic (any language)</Label>
+            <Textarea
+              id="qs-topic"
+              rows={4}
+              dir={topicIsRtl ? 'rtl' : 'ltr'}
+              className={topicIsRtl ? 'font-urdu text-[15px]' : ''}
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              placeholder="Write a story premise in Urdu, English, Arabic, Hindi, or any language..."
             />
           </div>
 
-          {/* 9:16 vertical player container */}
-          <div className="mx-auto w-full max-w-[260px]">
-            <SafeMediaFrame
-              src={IMG_SHORT_CLOCKMAKER}
-              alt="Clockmaker 9:16 vertical preview frame"
-              aspectClass="aspect-[9/16] rounded-lg"
-            >
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/45" />
-              <div className="absolute top-3 left-3 right-3 flex items-center justify-between text-[10px] font-mono text-[#e4e7ec]">
-                <span>1080×1920</span>
-                <span>{isPreviewPlaying ? 'Playing Preview' : 'Paused'}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsPreviewPlaying((v) => !v)}
-                aria-label={isPreviewPlaying ? 'Pause vertical preview' : 'Play vertical preview'}
-                className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex h-12 w-12 items-center justify-center rounded-full bg-black/65 border border-white/25 text-white hover:bg-[#c81e37] transition-colors cursor-pointer"
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <Label htmlFor="qs-lang">Output language</Label>
+              <NativeSelect
+                id="qs-lang"
+                value={outputLanguage}
+                onChange={(e) => setOutputLanguage(e.target.value)}
               >
-                {isPreviewPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5 ml-0.5" />}
-              </button>
-              <div className="absolute bottom-3 left-3 right-3 text-center">
-                <p
-                  dir="rtl"
-                  className="font-urdu text-sm text-white drop-shadow leading-relaxed"
-                >
-                  وقت واپس نہیں آتا، مگر سچ ہمیشہ اپنا راستہ ڈھونڈ لیتا ہے۔
-                </p>
-              </div>
-            </SafeMediaFrame>
+                <option value="Urdu">Urdu (اردو)</option>
+                <option value="English">English</option>
+                <option value="Arabic">Arabic</option>
+                <option value="Hindi">Hindi</option>
+              </NativeSelect>
+            </div>
+            <div>
+              <Label htmlFor="qs-mode">Narrative mode</Label>
+              <NativeSelect
+                id="qs-mode"
+                value={narrativeMode}
+                onChange={(e) =>
+                  setNarrativeMode(e.target.value as 'narration' | 'multi_character_dialogue')
+                }
+              >
+                <option value="multi_character_dialogue">Multi-character dialogue</option>
+                <option value="narration">Single narrator</option>
+              </NativeSelect>
+            </div>
           </div>
 
-          {/* Generation progress + failed scene recovery */}
-          <div className="space-y-2.5 pt-3 border-t border-[#22262d]">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-[#b3b8c2] font-medium">Scene Render Progress</span>
-              <span className="font-mono text-[#f1f2f4] tabular-nums">
-                {completedScenes}/{totalScenes} scenes · {failedSceneFixed ? '100%' : `${activeJob?.progressPercent ?? 68}%`}
-              </span>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <Label htmlFor="qs-duration">Duration</Label>
+              <NativeSelect
+                id="qs-duration"
+                value={durationSeconds}
+                onChange={(e) => setDurationSeconds(e.target.value as '60' | '90' | '120')}
+              >
+                <option value="60">60s (4 scenes)</option>
+                <option value="90">90s (5 scenes)</option>
+                <option value="120">120s (6 scenes)</option>
+              </NativeSelect>
             </div>
-            <div className="h-1.5 w-full rounded-full bg-[#1f232a] overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  failedSceneFixed ? 'bg-[#16a34a]' : 'bg-[#c81e37]'
-                }`}
-                style={{ width: failedSceneFixed ? '100%' : `${activeJob?.progressPercent ?? 68}%` }}
-              />
+            <div>
+              <Label htmlFor="qs-style">Art style</Label>
+              <NativeSelect
+                id="qs-style"
+                value={artStyle}
+                onChange={(e) => setArtStyle(e.target.value)}
+              >
+                {ART_STYLES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </NativeSelect>
             </div>
+            <div>
+              <Label htmlFor="qs-channel">Target channel</Label>
+              <NativeSelect
+                id="qs-channel"
+                value={channelId}
+                onChange={(e) => setChannelId(e.target.value)}
+              >
+                <option value="">Select channel (optional)</option>
+                {channels.map((ch: any) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.title}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
 
-            {!failedSceneFixed && (
-              <div className="flex items-center justify-between gap-2 rounded-md border border-[#591c27] bg-[#241014] px-3 py-2 text-xs">
-                <span className="text-[#fda4af]">Scene 3 motion render timed out.</span>
-                <Button variant="destructive" size="sm" onClick={handleRegenerateFailedScene}>
-                  <RefreshCw className="h-3 w-3" />
-                  Retry Scene 3
-                </Button>
-              </div>
+          <div>
+            <Label htmlFor="qs-render-mode">Animation / Render Mode</Label>
+            <NativeSelect
+              id="qs-render-mode"
+              value={renderMode}
+              onChange={(e) =>
+                setRenderMode(e.target.value as 'ANIMATIC' | 'AI_MOTION' | 'RIG_ANIMATION')
+              }
+            >
+              <option value="ANIMATIC">
+                Cinematic Storyboard Animatic (Action Keyframes + Camera Motion — Recommended on this PC)
+              </option>
+              <option value="RIG_ANIMATION">
+                Lightweight 2D Canvas Fallback (Articulated Sprites)
+              </option>
+              <option value="AI_MOTION">
+                AI Video Diffusion (Wan / LTX-Video — Requires Remote GPU or CUDA)
+              </option>
+            </NativeSelect>
+            {hardwareAudit && !hardwareAudit.capabilities?.localVideoDiffusion && (
+              <p className="mt-1 text-[11px] text-amber-400/90">
+                Local CUDA/Remote GPU not detected ({hardwareAudit.cpu?.model}, {hardwareAudit.ram?.totalGb}GB RAM).
+                Selecting AI Video Diffusion will return MOTION_PROVIDER_UNAVAILABLE.
+              </p>
             )}
+          </div>
 
-            {quickShortDraft.renderKind !== 'motion_render' && (
+          <div>
+            <Label htmlFor="qs-script">Optional script or creative notes</Label>
+            <Textarea
+              id="qs-script"
+              rows={4}
+              dir="auto"
+              value={scriptText}
+              onChange={(e) => setScriptText(e.target.value)}
+              placeholder="Optional pre-written script or scene notes..."
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#22262d]">
+            <span className="text-xs text-[#78808e]">
+              One-click automated script, voiceover, subtitles &amp; FFmpeg MP4
+            </span>
+            <Button
+              disabled={topic.trim().length < 6 || createMutation.isPending || isPipelineRunning}
+              onClick={() => createMutation.mutate()}
+            >
+              <Sparkles className="h-4 w-4" />
+              {createMutation.isPending
+                ? 'Starting...'
+                : isPipelineRunning
+                ? 'Pipeline Running...'
+                : 'Create Video'}
+            </Button>
+          </div>
+        </Panel>
+
+        {shortProject?.scenes?.length > 0 && (
+          <Panel className="p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-[#f1f2f4]">
+                Generated Scenes ({shortProject.scenes.length})
+              </h2>
               <Button
-                variant="secondary"
-                className="w-full"
+                size="sm"
+                variant="outline"
                 onClick={() => {
-                  upgradeQuickShortToMotion();
-                  toast.success('Switched to simulated full motion render for review.');
+                  setSelectedProjectId(shortProject.id);
+                  setRoute('scene-editor');
                 }}
               >
-                Upgrade Animatic to Motion Render (Demo)
+                Open in Scene Editor
               </Button>
-            )}
-          </div>
-        </Panel>
-
-        {/* Approval & YouTube Publishing Gate */}
-        <Panel className="p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-[#f1f2f4]">Approval & Publishing</h2>
-            <StatusText
-              label={isValidStatusLabel(quickShortDraft.approval.status)}
-              tone={quickShortDraft.approval.status === 'approved' ? 'nominal' : 'warning'}
-            />
-          </div>
-
-          <ul className="space-y-2 text-xs">
-            <li className="flex items-center gap-2 text-[#c7ccd4]">
-              <CheckCircle2
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  completedScenes === totalScenes ? 'text-[#4ade80]' : 'text-[#6e7580]'
-                }`}
-              />
-              <span>All scenes rendered ({completedScenes}/{totalScenes})</span>
-            </li>
-            <li className="flex items-center gap-2 text-[#c7ccd4]">
-              <CheckCircle2
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  quickShortDraft.renderKind === 'motion_render' ? 'text-[#4ade80]' : 'text-[#6e7580]'
-                }`}
-              />
-              <span>Motion-based animation (not animatic preview)</span>
-            </li>
-            <li className="flex items-center gap-2 text-[#c7ccd4]">
-              <CheckCircle2
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  quickShortDraft.approval.status === 'approved' ? 'text-[#4ade80]' : 'text-[#6e7580]'
-                }`}
-              />
-              <span>Director approval on Revision {quickShortDraft.revision}</span>
-            </li>
-            {settings.useMockAdapter && (
-              <li className="flex items-center gap-2 text-[#fbbf24]">
-                <Lock className="h-3.5 w-3.5 shrink-0" />
-                <span>Demo adapter blocks live YouTube publishing automatically</span>
-              </li>
-            )}
-          </ul>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                approveQuickShort();
-                toast.success(`Revision ${quickShortDraft.revision} approved.`);
-              }}
-              disabled={quickShortDraft.approval.status === 'approved'}
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              {quickShortDraft.approval.status === 'approved' ? 'Approved' : 'Approve Final Video'}
-            </Button>
-
-            <Button
-              variant="outline"
-              onClick={() => setScheduleOpen(true)}
-            >
-              <CalendarPlus className="h-3.5 w-3.5" />
-              Schedule Publication
-            </Button>
-          </div>
-
-          <Button
-            className="w-full"
-            variant={publishCheck.eligible ? 'default' : 'destructive'}
-            onClick={() => setPublishOpen(true)}
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Publish to YouTube
-          </Button>
-        </Panel>
+            </div>
+            <div className="space-y-2">
+              {shortProject.scenes.map((sc: any) => (
+                <div
+                  key={sc.id}
+                  className="rounded border border-[#262a31] bg-[#0f1114] p-3 text-xs space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-[#f1f2f4]">
+                      {sc.index}. {sc.title}
+                    </span>
+                    <span className="font-mono text-[#78808e]">
+                      {sc.cameraMovement} · {sc.durationSeconds}s
+                    </span>
+                  </div>
+                  <p className="text-[#8f96a3]" dir="auto">
+                    {sc.subtitleText}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </Panel>
+        )}
       </div>
 
-      {/* Schedule Modal */}
-      <Dialog open={scheduleOpen} onOpenChange={setScheduleOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Schedule YouTube Release</DialogTitle>
-            <DialogDescription>
-              Timezone: {settings.defaultTimezone}. Only approved motion renders may be scheduled.
-            </DialogDescription>
-          </DialogHeader>
-          {scheduleCheck.eligible ? (
-            <div className="space-y-4">
-              <div>
-                <Label htmlFor="sch-date">Release date & time</Label>
-                <Input
-                  id="sch-date"
-                  type="datetime-local"
-                  value={scheduleDate}
-                  onChange={(e) => setScheduleDate(e.target.value)}
+      <aside className="xl:col-span-6 space-y-5">
+        <Panel className="p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-[#f1f2f4]">Pipeline &amp; Video Preview</h2>
+            {activeJob && (
+              <StatusText
+                label={`${activeJob.currentStage} (${activeJob.status})`}
+                tone={
+                  activeJob.status === 'COMPLETED'
+                    ? 'nominal'
+                    : activeJob.status === 'FAILED'
+                    ? 'danger'
+                    : 'warning'
+                }
+              />
+            )}
+          </div>
+
+          {activeJob && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+                <span className="text-[#a0a6b0]">
+                  Stage: {activeJob.currentStage} · Elapsed {formatElapsed(elapsedSeconds)}
+                </span>
+                <span className="text-[#f1f2f4]">{activeJob.progressPercent}%</span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-[#1e2126] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    activeJob.status === 'COMPLETED'
+                      ? 'bg-[#16a34a]'
+                      : activeJob.status === 'FAILED'
+                      ? 'bg-[#e11d48]'
+                      : 'bg-[#c81e37]'
+                  }`}
+                  style={{ width: `${Math.max(2, activeJob.progressPercent)}%` }}
                 />
               </div>
-              <div>
-                <Label htmlFor="sch-vis">Visibility</Label>
-                <NativeSelect
-                  id="sch-vis"
-                  value={visibility}
-                  onChange={(e) => setVisibility(e.target.value as 'private' | 'unlisted' | 'public')}
-                >
-                  <option value="private">Private (Recommended for initial upload)</option>
-                  <option value="unlisted">Unlisted</option>
-                  <option value="public">Public</option>
-                </NativeSelect>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="ghost" onClick={() => setScheduleOpen(false)}>
-                  Cancel
-                </Button>
-                <Button onClick={handleScheduleConfirm}>Confirm Demo Schedule</Button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="rounded-md border border-[#591c27] bg-[#241014] p-4 space-y-2 text-xs text-[#fda4af]">
-                <div className="flex items-center gap-2 font-semibold">
-                  <ShieldAlert className="h-4 w-4 shrink-0" />
-                  <span>Scheduling blocked by safety rules</span>
-                </div>
-                <ul className="list-disc pl-5 space-y-1">
-                  {scheduleCheck.reasons.map((r) => (
-                    <li key={r}>{r}</li>
-                  ))}
-                </ul>
-              </div>
-              <div className="flex justify-end">
-                <Button variant="secondary" onClick={() => setScheduleOpen(false)}>
-                  Close
-                </Button>
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
 
-      {/* Publish Safety Guard Modal */}
-      <Dialog open={publishOpen} onOpenChange={setPublishOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Publish Safety Check</DialogTitle>
-            <DialogDescription>
-              CineScript AI never publishes unapproved, incomplete, animatic, or demo fixture videos.
-            </DialogDescription>
-          </DialogHeader>
-          {publishCheck.eligible ? (
-            <div className="space-y-4 text-sm text-[#c7ccd4]">
-              <p>
-                Ready to submit <strong className="text-white">{selectedChannel?.title}</strong> via NestJS publishing API.
-              </p>
-              <div className="flex justify-end gap-2">
-                <Button variant="ghost" onClick={() => setPublishOpen(false)}>
-                  Cancel
-                </Button>
-                <Button
-                  onClick={() => {
-                    setPublishOpen(false);
-                    toast.success('Publish request sent to NestJS backend.');
-                  }}
-                >
-                  Confirm Upload
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="rounded-md border border-[#591c27] bg-[#241014] p-4 space-y-2 text-xs text-[#fda4af]">
-                <div className="flex items-center gap-2 font-semibold">
-                  <Lock className="h-4 w-4 shrink-0" />
-                  <span>Live YouTube publishing blocked</span>
-                </div>
-                <ul className="list-disc pl-5 space-y-1">
-                  {publishCheck.reasons.map((reason) => (
-                    <li key={reason}>{reason}</li>
-                  ))}
-                </ul>
-              </div>
-              <div className="flex justify-end">
-                <Button variant="secondary" onClick={() => setPublishOpen(false)}>
-                  Understood
-                </Button>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {PIPELINE_STAGE_ORDER.map((stage) => {
+                  const done = completedStages.includes(stage);
+                  const current = activeJob.currentStage === stage && activeJob.status === 'RUNNING';
+                  return (
+                    <span
+                      key={stage}
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] border ${
+                        done
+                          ? 'border-[#1e462d] bg-[#102418] text-[#86efac]'
+                          : current
+                          ? 'border-[#7c2233] bg-[#2b1318] text-[#fecdd3]'
+                          : 'border-[#22262d] bg-[#0f1114] text-[#6e7580]'
+                      }`}
+                    >
+                      {stage}
+                    </span>
+                  );
+                })}
               </div>
             </div>
           )}
-        </DialogContent>
-      </Dialog>
+
+          {activeJob?.lastErrorMessage && (
+            <div className="rounded border border-[#591c27] bg-[#241014] p-3 text-xs text-[#fda4af] space-y-1.5">
+              <div className="font-mono text-[11px] font-semibold text-[#fb7185]">
+                Error Code: {activeJob.lastErrorCode || activeJob.currentStage}
+              </div>
+              <div>{activeJob.lastErrorMessage}</div>
+            </div>
+          )}
+
+          {activeJob && (activeJob.status === 'FAILED' || isPipelineRunning) && (
+            <div className="flex flex-wrap gap-2">
+              {activeJob.status === 'FAILED' && (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={retryMutation.isPending}
+                  onClick={() => retryMutation.mutate()}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Retry Failed Stage
+                </Button>
+              )}
+              {isPipelineRunning && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={cancelMutation.isPending}
+                  onClick={() => cancelMutation.mutate()}
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  Cancel Generation
+                </Button>
+              )}
+            </div>
+          )}
+
+          {latestRender?.mediaAssetId ? (
+            <div className="space-y-3 pt-2 border-t border-[#22262d]">
+              <AuthenticatedVideoPlayer
+                apiBaseUrl={apiBaseUrl}
+                mediaAssetId={latestRender.mediaAssetId}
+                filename={`cinescript-${shortProject.id.slice(0, 8)}.mp4`}
+                className="aspect-[9/16] max-h-[440px]"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-[#8f96a3]">
+                <span>
+                  {latestRender.renderMode} · {latestRender.resolution} ·{' '}
+                  {latestRender.durationSec.toFixed(1)}s · SHA-256{' '}
+                  {latestRender.sha256.slice(0, 12)}
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={regenerateMutation.isPending || isPipelineRunning}
+                    onClick={() => regenerateMutation.mutate()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Regenerate Video
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={approveRenderMutation.isPending}
+                    onClick={() => approveRenderMutation.mutate(latestRender.id)}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve for Publishing
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-md border border-[#262a31] bg-[#0f1114] p-8 text-center text-xs text-[#8f96a3]">
+              Enter a story prompt and click <strong>Create Video</strong> to automatically generate
+              your script, voiceover, subtitles, and validated MP4.
+            </div>
+          )}
+
+          {jobEvents.length > 0 && (
+            <div className="rounded border border-[#262a31] bg-[#0f1114] p-3 space-y-1.5 max-h-44 overflow-y-auto">
+              <div className="text-[11px] font-medium text-[#8f96a3]">Job Event Log</div>
+              {jobEvents.map((ev: any) => (
+                <div key={ev.id} className="font-mono text-[11px] text-[#c7ccd4] flex gap-2">
+                  <span
+                    className={
+                      ev.level === 'ERROR'
+                        ? 'text-[#fb7185]'
+                        : ev.level === 'WARN'
+                        ? 'text-[#fbbf24]'
+                        : 'text-[#86efac]'
+                    }
+                  >
+                    [{ev.level}]
+                  </span>
+                  <span className="text-[#78808e]">{ev.stage}:</span>
+                  <span className="break-all">{ev.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeQuickShortProjectId && (
+            <div className="pt-2 border-t border-[#22262d]">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="flex items-center gap-1.5 text-xs text-[#78808e] hover:text-[#f1f2f4] cursor-pointer"
+              >
+                {showAdvanced ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+                Advanced / Developer Tools
+              </button>
+              {showAdvanced && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={renderMutation.isPending}
+                    onClick={() => renderMutation.mutate('ANIMATIC')}
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    Manual Animatic Render (FFmpeg)
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={renderMutation.isPending}
+                    onClick={() => renderMutation.mutate('AI_MOTION')}
+                  >
+                    <Film className="h-3.5 w-3.5" />
+                    Manual AI Motion Render
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setRoute('queue')}>
+                    Open Production Queue
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </Panel>
+      </aside>
     </div>
   );
 }
